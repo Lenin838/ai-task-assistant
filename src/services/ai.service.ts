@@ -1,85 +1,136 @@
+import {
+  FunctionCallingConfigMode,
+  type Content,
+  type Part,
+} from "@google/genai";
 
 import gemini from "../config/gemini.js";
 import { taskTools } from "../config/ai-tools.js";
 import { executeTaskTool } from "./ai-tool.service.js";
-import { FunctionCallingConfigMode } from "@google/genai";
+
+const MAX_ITERATIONS = 5;
+
+
+const MAX_RETRIES = 3;
+const INITIAL_RETRY_DELAY = 1000;
+
+
+const generateWithRetry = async (
+  contents: Content[]
+) => {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const response = await gemini.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents,
+        config: {
+          tools: [{ functionDeclarations: taskTools }],
+          toolConfig: {
+            functionCallingConfig: {
+              mode: FunctionCallingConfigMode.AUTO,
+            },
+          },
+        },
+      });
+
+      return response;
+    } catch (error) {
+      if (attempt === MAX_RETRIES) {
+        throw error;
+      }
+
+      const delay = INITIAL_RETRY_DELAY * 2 ** attempt;
+
+      console.log(
+        `Gemini request failed. Retrying in ${delay / 1000} seconds...`
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  throw new Error("Gemini request failed after maximum retries");
+};
 
 export const generateAIResponse = async (
   message: string
 ): Promise<string> => {
-  // First request: Ask Gemini to select a tool.
-  const response = await gemini.models.generateContent({
-    model: "gemini-3.5-flash-lite",
-    contents: message,
-    config: {
-      tools: [{ functionDeclarations: taskTools }],
-      toolConfig: {
-        functionCallingConfig: {
-          mode: FunctionCallingConfigMode.ANY,
-        },
-      },
+  // Store the complete conversation history.
+  const contents: Content[] = [
+    {
+      role: "user",
+      parts: [{ text: message }],
     },
-  });
+  ];
 
-  const functionCalls = response.functionCalls;
+  // Start the AI Agent Loop.
+  for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+    console.log(`AI Agent Iteration: ${iteration + 1}`);
 
-  if (!functionCalls?.length) {
-    return response.text ?? "";
-  }
+    // Send conversation history to Gemini.
+    const response = await generateWithRetry(contents);
+    const functionCalls = response.functionCalls;
 
-  // Preserve Gemini's original function-call message.
-  const modelContent = response.candidates?.[0]?.content;
+    // Stop when Gemini returns a normal text response.
+    if (!functionCalls?.length) {
+      console.log("AI Agent completed.");
 
-  if (!modelContent) {
-    throw new Error("Gemini function-call content is missing");
-  }
-
-  // Execute requested tools in our backend.
-  const functionResponses = [];
-
-  for (const functionCall of functionCalls) {
-    if (!functionCall.name) {
-      continue;
+      return response.text ?? "Task completed.";
     }
 
-    console.log("Executing tool:", functionCall.name);
+    // Preserve Gemini's function-call message.
+    const modelContent = response.candidates?.[0]?.content;
 
-    const result = await executeTaskTool(
-      functionCall.name,
-      functionCall.args ?? {}
-    );
+    if (!modelContent) {
+      throw new Error("Gemini function-call content is missing");
+    }
 
-    console.log("Tool execution result:", result);
+    contents.push(modelContent);
 
-    functionResponses.push({
-      functionResponse: {
-        name: functionCall.name,
-        id: functionCall.id,
-        response: {
-          output: result,
+    // Prepare function responses.
+    const functionResponses: Part[] = [];
+
+    // Execute every requested tool.
+    for (const functionCall of functionCalls) {
+      if (!functionCall.name) {
+        continue;
+      }
+
+      console.log("Executing tool:", functionCall.name);
+      console.log("Tool arguments:", functionCall.args);
+
+      const result = await executeTaskTool(
+        functionCall.name,
+        functionCall.args ?? {}
+      );
+
+      console.log("Tool execution result:", result);
+
+      // Prepare the result to send back to Gemini.
+      functionResponses.push({
+        functionResponse: {
+          name: functionCall.name,
+          id: functionCall.id,
+          response: {
+            output: result,
+          },
         },
-      },
+      });
+    }
+
+    if (functionResponses.length === 0) {
+      throw new Error("No valid function calls could be executed");
+    }
+
+    // Add tool execution results to conversation history.
+    contents.push({
+      role: "user",
+      parts: functionResponses,
     });
   }
 
-  // Second request: Send execution results back to Gemini.
-  const finalResponse = await gemini.models.generateContent({
-    model: "gemini-3.5-flash-lite",
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: message }],
-      },
-      modelContent,
-      {
-        role: "user",
-        parts: functionResponses,
-      },
-    ],
-    config: {
-      tools: [{ functionDeclarations: taskTools }],
-    },
-  });
+  // Stop if the maximum number of iterations is reached.
+  console.log("Maximum AI Agent iterations reached.");
 
-  return finalResponse.text ?? "Task operation completed.";
+  return "I couldn't complete the request within the maximum number of iterations.";
 };
