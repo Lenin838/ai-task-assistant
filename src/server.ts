@@ -3,6 +3,7 @@ import express from "express";
 import connectDB from "./config/database.js";
 import taskRoutes from "./routes/task.routes.js";
 import aiRoutes from "./routes/ai.routes.js";
+import { connectMCPServer } from "./mcp/mcp-client.js";
 
 const app = express();
 
@@ -22,6 +23,8 @@ app.get("/api/health", (req, res) => {
 
 const startServer = async (): Promise<void> => {
   await connectDB();
+
+  await connectMCPServer();
 
   app.listen(PORT, () => {
     console.log(`Server running at http://localhost:${PORT}`);

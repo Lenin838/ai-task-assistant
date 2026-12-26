@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { generateAIResponse } from "../services/ai.service.js";
+import { generateAIResponse,analyzeTaskProgress } from "../services/ai.service.js";
 
 export const chatWithAIController = async (
   req: Request,
@@ -36,6 +36,28 @@ console.log("Request Body:", req.body);
     res.status(500).json({
       success: false,
       message: "Failed to generate AI response",
+    });
+  }
+};
+
+export const analyzeTaskProgressController = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  try {
+    const analysis = await analyzeTaskProgress();
+
+    res.status(200).json({
+      success: true,
+      message: "Task progress analyzed successfully",
+      analysis,
+    });
+  } catch (error) {
+    console.error("Task progress analysis controller error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to analyze task progress",
     });
   }
 };
